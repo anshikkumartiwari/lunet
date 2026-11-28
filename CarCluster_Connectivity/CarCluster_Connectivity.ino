@@ -591,6 +591,66 @@ static void refreshVehicleWidgets();
 static void triggerStandaloneWeatherSync();
 static void applyStandaloneNetSyncResult();
 
+// -----------------------------------------------------------------------------
+// Hardware Peripheral Pin Configuration (Waveshare ESP32-S3-Touch-LCD-4.3)
+// -----------------------------------------------------------------------------
+#define PIN_LOCK_LEDS   6   // Port 'Sensor AD' (LOW = Green Locked, HIGH = Red Unlocked, INPUT = Off)
+#define PIN_BUZZER      15  // Port 'RS-485' B pin (Active-LOW via 2N2222: LOW = ON, HIGH = OFF)
+
+// Non-blocking Buzzer Control Engine (Active 2.4 kHz DC buzzer - plain digitalWrite only)
+static bool     buzzerActive        = false;
+static uint32_t buzzerEndMs         = 0;
+static uint32_t buzzerNextToggleMs  = 0;
+static bool     buzzerPinState      = HIGH; // HIGH = OFF (silent), LOW = ON (ringing)
+static bool     buzzerPulsing       = false;
+
+static inline void buzzerHardwareWrite(bool on) {
+  // Active-LOW control: LOW = Buzzer ON, HIGH = Buzzer OFF
+  digitalWrite(PIN_BUZZER, on ? LOW : HIGH);
+  buzzerPinState = on ? LOW : HIGH;
+}
+
+static void stopBuzzer() {
+  buzzerHardwareWrite(false); // Silence (HIGH)
+  buzzerActive = false;
+  buzzerEndMs = 0;
+  buzzerPulsing = false;
+}
+
+static void startBuzzerAlert(uint32_t durationMs = 3500, bool pulse = true) {
+  const uint32_t now = millis();
+  buzzerActive = true;
+  buzzerEndMs = now + durationMs;
+  buzzerPulsing = pulse;
+  buzzerHardwareWrite(true); // Turn ON immediately (LOW)
+  buzzerNextToggleMs = now + (pulse ? 160 : durationMs);
+}
+
+static void updateBuzzer(uint32_t now) {
+  if (!buzzerActive) return;
+
+  if (now >= buzzerEndMs) {
+    stopBuzzer();
+    return;
+  }
+
+  if (buzzerPulsing && now >= buzzerNextToggleMs) {
+    bool nextOn = (buzzerPinState == HIGH); // If currently OFF, turn ON
+    buzzerHardwareWrite(nextOn);
+    buzzerNextToggleMs = now + (nextOn ? 160 : 90); // 160ms ON, 90ms OFF pause
+  }
+}
+
+// Lock / Unlock Totem-Pole LEDs (GPIO 6)
+static void setLockLeds(bool locked) {
+  pinMode(PIN_LOCK_LEDS, OUTPUT);
+  digitalWrite(PIN_LOCK_LEDS, locked ? LOW : HIGH);
+}
+
+static void setLockLedsOff() {
+  pinMode(PIN_LOCK_LEDS, INPUT); // High-impedance turns both LEDs off
+}
+
 static inline uint32_t modeAccentColor() {
   if (vs.mode == MODE_ECO) return pal().green;
   if (vs.mode == MODE_SPORT) return VISTEON_ORANGE;
@@ -2460,6 +2520,7 @@ static void buildPageVehicle() {
     vs.doorsLocked = !vs.doorsLocked;
     triggerAlert(vs.doorsLocked ? "DOORS LOCKED" : "DOORS UNLOCKED", vs.doorsLocked ? pal().cyan : pal().amber, 2000);
     sendBlePacket(vs.doorsLocked ? "EVT:LOCK:LOCKED" : "EVT:LOCK:UNLOCKED");
+    setLockLeds(vs.doorsLocked);
     refreshVehicleWidgets();
   });
   vehTrunkBtn = makeBtn(carCard, "TRUNK", 194, 304, 84, 42, [](lv_event_t *e) {
@@ -3242,20 +3303,26 @@ static void processBleCommand(const char *command) {
     vs.doorsLocked = !vs.doorsLocked;
     triggerAlert(vs.doorsLocked ? "DOORS LOCKED" : "DOORS UNLOCKED", vs.doorsLocked ? pal().cyan : pal().amber, 2000);
     sendBlePacket(vs.doorsLocked ? "EVT:LOCK:LOCKED" : "EVT:LOCK:UNLOCKED");
+    setLockLeds(vs.doorsLocked);
     refreshVehicleWidgets();
   } else if (cmd.equalsIgnoreCase("CMD:LOCK:LOCK")) {
     vs.doorsLocked = true;
     triggerAlert("DOORS LOCKED", pal().cyan, 2000);
     sendBlePacket("EVT:LOCK:LOCKED");
+    setLockLeds(vs.doorsLocked);
     refreshVehicleWidgets();
   } else if (cmd.equalsIgnoreCase("CMD:LOCK:UNLOCK")) {
     vs.doorsLocked = false;
     triggerAlert("DOORS UNLOCKED", pal().amber, 2000);
     sendBlePacket("EVT:LOCK:UNLOCKED");
+    setLockLeds(vs.doorsLocked);
     refreshVehicleWidgets();
-  } else if (cmd.equalsIgnoreCase("CMD:BUZZER:ALERT") || cmd.equalsIgnoreCase("CMD:KEY:PANIC")) {
+  } else if (cmd.equalsIgnoreCase("CMD:BUZZER:ALERT") || cmd.equalsIgnoreCase("CMD:KEY:PANIC") || cmd.equalsIgnoreCase("CMD:BUZZER:ON")) {
     triggerAlert("CAR KEY PANIC / ALARM", pal().red, 3500);
+    startBuzzerAlert(3500, true);
     refreshVehicleWidgets();
+  } else if (cmd.equalsIgnoreCase("CMD:BUZZER:STOP") || cmd.equalsIgnoreCase("CMD:BUZZER:OFF")) {
+    stopBuzzer();
   } else if (cmd.equalsIgnoreCase("CMD:BLE:RESET")) {
     restartBleAdvertising();
   }
@@ -3707,6 +3774,14 @@ void setup() {
   delay(200);
   Serial.println("\n[VISTEON LUNET OS 3.0] Booting...");
 
+  // Initialize Active Buzzer immediately (Active-LOW: HIGH = silent, strictly avoid tone()/PWM)
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, HIGH);
+
+  // Initialize Lock/Unlock Totem-Pole LEDs (Boot default: OUTPUT, LOW -> Green ON / Locked)
+  pinMode(PIN_LOCK_LEDS, OUTPUT);
+  digitalWrite(PIN_LOCK_LEDS, vs.doorsLocked ? LOW : HIGH);
+
   board = new Board();
   board->init();
   board->begin();
@@ -3735,6 +3810,8 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   lv_timer_handler();
+
+  updateBuzzer(now);
 
   char rxBuf[BLE_MSG_MAX];
   while (dequeueBleRx(rxBuf, sizeof(rxBuf))) {
