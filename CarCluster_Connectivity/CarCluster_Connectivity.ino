@@ -594,18 +594,18 @@ static void applyStandaloneNetSyncResult();
 // -----------------------------------------------------------------------------
 // Hardware Peripheral Pin Configuration (Waveshare ESP32-S3-Touch-LCD-4.3)
 // -----------------------------------------------------------------------------
-#define PIN_LOCK_LEDS       6   // Port 'Sensor AD' (LOW = Green Locked, HIGH = Red Unlocked, INPUT = Off)
+#define PIN_LOCK_LEDS       6   // Port 'Sensor AD' (HIGH = Red Door Lock, LOW = Green Door Unlock, INPUT = Off)
 #define PIN_BUZZER_TX       16  // Port 'RS-485' SP3485 Driver Input TXD (drives B pin HIGH when LOW)
 #define PIN_BUZZER_RX       15  // Port 'RS-485' SP3485 Receiver Output RXD (fallback)
 
 // Lock / Unlock Totem-Pole LEDs (GPIO 6)
 static void setLockLeds(bool locked) {
   pinMode(PIN_LOCK_LEDS, OUTPUT);
-  digitalWrite(PIN_LOCK_LEDS, locked ? LOW : HIGH);
+  digitalWrite(PIN_LOCK_LEDS, locked ? HIGH : LOW);
   Serial.printf("[LOCK-LED] State: %s | GPIO %d -> %s\n",
                 locked ? "LOCKED" : "UNLOCKED",
                 PIN_LOCK_LEDS,
-                locked ? "LOW (Green ON)" : "HIGH (Red ON)");
+                locked ? "HIGH (Red ON - Door Lock)" : "LOW (Green ON - Door Unlock)");
 }
 
 static void setLockLedsOff() {
@@ -620,7 +620,7 @@ static uint32_t buzzerNextToggleMs  = 0;
 static bool     buzzerPinState      = HIGH; // HIGH = OFF (silent), LOW = ON (ringing)
 static bool     buzzerPulsing       = false;
 
-// Overspeed Warning Engine (Buzzer & Breadboard Alert LED + Red Door Lock LED)
+// Overspeed Warning Engine (Buzzer & Breadboard Alert LED + Green Door Unlock LED)
 static bool     overspeedAlertActive  = false;
 static uint32_t overspeedNextToggleMs = 0;
 static bool     overspeedBlinkState   = false; // true = ON (ringing/glowing), false = OFF
@@ -653,22 +653,22 @@ static void startBuzzerAlert(uint32_t durationMs = 3500, bool pulse = true) {
 }
 
 static void updateBuzzer(uint32_t now) {
-  // 1. Overspeed Alert Handling (Buzzer + Breadboard Alert LED + Red Door Lock LED)
+  // 1. Overspeed Alert Handling (Buzzer + Breadboard Alert LED + Green Door Unlock LED)
   if (isOverspeed) {
     if (!overspeedAlertActive) {
       overspeedAlertActive = true;
       overspeedBlinkState = true;
       buzzerHardwareWrite(true); // Buzzer ON (Active-LOW: GPIO 16 & 15 LOW) + Alert LED ON
       pinMode(PIN_LOCK_LEDS, OUTPUT);
-      digitalWrite(PIN_LOCK_LEDS, HIGH); // Red Door Lock LED ON
+      digitalWrite(PIN_LOCK_LEDS, LOW); // Green Door Unlock LED ON
       overspeedNextToggleMs = now + 160;
-      Serial.println("[OVERSPEED] Speed crossing 80! Buzzer ON & Red/Alert LEDs blinking");
+      Serial.println("[OVERSPEED] Speed crossing 80! Buzzer ON & Green (Door Unlock)/Alert LEDs blinking");
     } else if (now >= overspeedNextToggleMs) {
       overspeedBlinkState = !overspeedBlinkState;
       if (overspeedBlinkState) {
         buzzerHardwareWrite(true); // Buzzer ON + Alert LED ON
         pinMode(PIN_LOCK_LEDS, OUTPUT);
-        digitalWrite(PIN_LOCK_LEDS, HIGH); // Red Door Lock LED ON
+        digitalWrite(PIN_LOCK_LEDS, LOW); // Green Door Unlock LED ON
         overspeedNextToggleMs = now + 160; // 160ms ON
       } else {
         buzzerHardwareWrite(false); // Buzzer OFF (silent) + Alert LED OFF
@@ -686,7 +686,7 @@ static void updateBuzzer(uint32_t now) {
     if (!buzzerActive) {
       buzzerHardwareWrite(false); // Silence buzzer (HIGH)
     }
-    setLockLeds(vs.doorsLocked); // Restore Green (Locked) or Red (Unlocked)
+    setLockLeds(vs.doorsLocked); // Restore Red (Locked) or Green (Unlocked)
     Serial.println("[OVERSPEED] Speed normal. Buzzer silenced, Lock LEDs restored to vehicle state");
   }
 
@@ -3842,7 +3842,7 @@ void setup() {
   pinMode(PIN_BUZZER_RX, OUTPUT);
   digitalWrite(PIN_BUZZER_RX, HIGH);
 
-  // Initialize Lock/Unlock Totem-Pole LEDs (Boot default: OUTPUT, LOW -> Green ON / Locked)
+  // Initialize Lock/Unlock Totem-Pole LEDs (Boot default: OUTPUT, HIGH -> Red ON / Locked)
   setLockLeds(vs.doorsLocked);
 
   board = new Board();
