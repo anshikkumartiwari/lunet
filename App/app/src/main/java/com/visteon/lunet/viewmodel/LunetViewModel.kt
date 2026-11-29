@@ -43,10 +43,12 @@ class LunetViewModel(application: Application) : AndroidViewModel(application) {
     val isNotificationListenerActive: StateFlow<Boolean> = app.isNotificationListenerActive
     val recentNotifications: StateFlow<List<com.visteon.lunet.ble.NotifMirrorItem>> = app.recentNotifications
 
-    // Car Key Tracker (iTAG Bluetooth Fob)
+    // Car Key Tracker (iTAG Bluetooth Fob) & Cluster Alarm
     val carKeyConnectionState: StateFlow<CarKeyConnectionState> = app.carKeyManager.connectionState
     val isCarLocked: StateFlow<Boolean> = app.carKeyManager.isCarLocked
     val carKeyBattery: StateFlow<Int?> = app.carKeyManager.batteryLevel
+    val isCarBuzzerActive: StateFlow<Boolean> = app.isCarBuzzerActive
+    val isKeyBuzzerActive: StateFlow<Boolean> = app.carKeyManager.isKeyBuzzerActive
     val isCarKeyBuzzerActive: StateFlow<Boolean> = app.carKeyManager.isBuzzerActive
     val carKeyActionText: StateFlow<String> = app.carKeyManager.lastActionText
     val carKeyDeviceName: StateFlow<String> = app.carKeyManager.deviceName
@@ -130,12 +132,14 @@ class LunetViewModel(application: Application) : AndroidViewModel(application) {
     fun setSpeaker(on: Boolean) = app.telephonyBridge.setSpeakerphone(on)
     fun declineCall() = app.telephonyBridge.declineCall()
 
-    // Car Key Tracker Actions
+    // Car Key Tracker & Buzzer Actions
     fun connectCarKey() = app.carKeyManager.startScan()
     fun disconnectCarKey() = app.carKeyManager.disconnect()
     fun toggleCarLock() = app.carKeyManager.toggleCarLock()
-    fun triggerCarKeyBuzzer() = app.carKeyManager.triggerBuzzer()
-    fun stopCarKeyBuzzer() = app.carKeyManager.stopBuzzer()
+    fun toggleCarBuzzer() = app.toggleCarBuzzer()
+    fun toggleKeyBuzzer() = app.carKeyManager.toggleKeyBuzzer()
+    fun triggerCarKeyBuzzer() = app.carKeyManager.startKeyBuzzer()
+    fun stopCarKeyBuzzer() = app.carKeyManager.stopKeyBuzzer()
 
     // Demo Remote Controls
     fun setSpeed(spd: Float) {

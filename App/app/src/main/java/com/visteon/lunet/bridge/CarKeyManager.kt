@@ -487,6 +487,7 @@ class CarKeyManager(
                 pendingSingleClickJob = null
                 Log.i(tag, "Car Key DOUBLE CLICK detected (interval: $interval ms)")
                 scope.launch(Dispatchers.Main) {
+                    onKeyEvent(CarKeyEvent.DOUBLE_CLICK, _isCarLocked.value)
                     triggerBuzzer()
                 }
                 return
@@ -536,29 +537,42 @@ class CarKeyManager(
     }
 
     /**
-     * Double Click Action: Ring buzzer simulation.
-     * - Writes High Alert (0x02) to Immediate Alert 0x2A06 on tracker hardware.
-     * - Runs phone buzzer sound (ToneGenerator) + pulsing vibration pattern for 2.5s.
-     * - Auto-silences after 2.5 seconds.
+     * Key Tracker Buzzer Control:
+     * - Trigger Buzzer: writes byte 0x02 (High Alert) to Immediate Alert 0x2A06 (Service 0x1802).
+     * - Silence Buzzer: writes byte 0x00 to 0x2A06 (0x1802) and 0x00 to 0xFFE2 (0xFFE0).
      */
+    val isKeyBuzzerActive: StateFlow<Boolean> get() = _isBuzzerActive
+
+    fun toggleKeyBuzzer() = toggleBuzzer()
+    fun startKeyBuzzer() = triggerBuzzer()
+    fun stopKeyBuzzer() = stopBuzzer()
+
+    fun toggleBuzzer() {
+        if (_isBuzzerActive.value) {
+            stopBuzzer()
+        } else {
+            triggerBuzzer()
+        }
+    }
+
     fun triggerBuzzer() {
         if (_isBuzzerActive.value) {
             stopBuzzer()
             return
         }
 
-        Log.i(tag, "Triggering Car Key Buzzer Simulation")
+        Log.i(tag, "Triggering Car Key Tracker Buzzer (Ring Key)")
         _isBuzzerActive.value = true
-        _lastActionText.value = "Buzzer Ringing..."
+        _lastActionText.value = "Ringing Key..."
 
-        // 1. Hardware Write to iTAG (Immediate Alert 0x2A06)
+        // 1. Hardware Write to iTAG: Write 0x02 to Immediate Alert 0x2A06
         writeBuzzerPayload(0x02.toByte())
 
-        // 2. Phone Audio Tone Simulation
+        // 2. Phone Audio Tone Feedback
         try {
             toneGenerator?.release()
             toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 85).apply {
-                startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 2400)
+                startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 4000)
             }
         } catch (e: Exception) {
             Log.w(tag, "ToneGenerator error: ${e.message}")
@@ -578,41 +592,35 @@ class CarKeyManager(
             Log.w(tag, "Vibration failed: ${e.message}")
         }
 
-        onKeyEvent(CarKeyEvent.DOUBLE_CLICK, _isCarLocked.value)
-
-        // 4. Auto-stop buzzer after 2.5 seconds
+        // 4. Auto-stop buzzer after 6 seconds if not manually silenced
         buzzerJob?.cancel()
         buzzerJob = scope.launch(Dispatchers.Main) {
-            delay(2500)
+            delay(6000)
             stopBuzzer()
         }
     }
 
     fun stopBuzzer() {
         if (!_isBuzzerActive.value) return
-        Log.i(tag, "Stopping Car Key Buzzer")
+        Log.i(tag, "Silencing Car Key Tracker Buzzer")
         _isBuzzerActive.value = false
-        _lastActionText.value = "Buzzer Silenced"
+        _lastActionText.value = "Key Silenced"
 
         buzzerJob?.cancel()
         buzzerJob = null
 
-        // Stop hardware buzzer (write 0x00)
+        // Stop hardware buzzer: write 0x00 to 0x2A06 and 0x00 to 0xFFE2
         writeBuzzerPayload(0x00.toByte())
 
         try {
             toneGenerator?.stopTone()
             toneGenerator?.release()
             toneGenerator = null
-        } catch (e: Exception) {
-            // ignore
-        }
+        } catch (_: Exception) {}
 
         try {
             vibrator?.cancel()
-        } catch (e: Exception) {
-            // ignore
-        }
+        } catch (_: Exception) {}
     }
 
     @SuppressLint("MissingPermission")

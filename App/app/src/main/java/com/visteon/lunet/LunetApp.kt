@@ -111,10 +111,7 @@ class LunetApp : Application() {
                     )
                 }
                 CarKeyEvent.DOUBLE_CLICK -> {
-                    bleManager.enqueuePacket("CMD:BUZZER:ALERT")
-                    _telemetry.value = _telemetry.value.copy(
-                        latestAlertText = "Car Key Panic / Buzzer"
-                    )
+                    startCarBuzzer()
                 }
             }
         }
@@ -364,6 +361,38 @@ class LunetApp : Application() {
     fun setSoc(soc: Float) {
         _telemetry.value = _telemetry.value.copy(evSocPercent = soc)
         bleManager.enqueuePacket(String.format(java.util.Locale.US, "SOC:%.1f", soc))
+    }
+
+    // Car Buzzer Controls (Cluster Alarm)
+    private val _isCarBuzzerActive = MutableStateFlow(false)
+    val isCarBuzzerActive: StateFlow<Boolean> = _isCarBuzzerActive.asStateFlow()
+    private var carBuzzerJob: Job? = null
+
+    fun toggleCarBuzzer() {
+        if (_isCarBuzzerActive.value) {
+            stopCarBuzzer()
+        } else {
+            startCarBuzzer()
+        }
+    }
+
+    fun startCarBuzzer() {
+        _isCarBuzzerActive.value = true
+        bleManager.enqueuePacket("CMD:BUZZER:ALERT")
+        _telemetry.value = _telemetry.value.copy(latestAlertText = "Car Alarm Active")
+        carBuzzerJob?.cancel()
+        carBuzzerJob = appScope.launch {
+            delay(3600) // matches cluster hardware alert duration
+            _isCarBuzzerActive.value = false
+        }
+    }
+
+    fun stopCarBuzzer() {
+        _isCarBuzzerActive.value = false
+        carBuzzerJob?.cancel()
+        carBuzzerJob = null
+        bleManager.enqueuePacket("CMD:BUZZER:STOP")
+        _telemetry.value = _telemetry.value.copy(latestAlertText = "Car Alarm Silenced")
     }
 
     companion object {

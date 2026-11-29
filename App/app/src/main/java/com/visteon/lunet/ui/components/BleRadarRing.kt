@@ -169,17 +169,18 @@ fun BleRadarRing(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            VisteonLogo(size = 36.dp, color = activeColor)
+            val logoSize = (size * 0.28f).coerceAtLeast(36.dp)
+            VisteonLogo(size = logoSize, color = activeColor)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = when (connectionState) {
                     BleConnectionState.CONNECTED -> "CONNECTED"
-                    BleConnectionState.CONNECTING -> "LINKING"
+                    BleConnectionState.CONNECTING -> "CONNECTING"
                     BleConnectionState.SCANNING -> "SCANNING"
-                    BleConnectionState.DISCONNECTED -> "CONNECT"
+                    BleConnectionState.DISCONNECTED -> "OFFLINE"
                 },
                 color = activeColor,
-                fontSize = 11.sp,
+                fontSize = if (size > 110.dp) 12.sp else 10.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 letterSpacing = 1.sp
@@ -188,14 +189,14 @@ fun BleRadarRing(
                 Text(
                     text = "$rssi dBm  •  MTU $mtu",
                     color = colors.textMuted,
-                    fontSize = 9.sp,
+                    fontSize = if (size > 110.dp) 10.sp else 9.sp,
                     fontFamily = FontFamily.Monospace
                 )
             } else {
                 Text(
-                    text = "TAP TO SCAN",
+                    text = if (connectionState == BleConnectionState.SCANNING) "SEARCHING HUD" else "TAP TO CONNECT",
                     color = colors.textMuted,
-                    fontSize = 9.sp,
+                    fontSize = if (size > 110.dp) 10.sp else 9.sp,
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 0.5.sp
                 )

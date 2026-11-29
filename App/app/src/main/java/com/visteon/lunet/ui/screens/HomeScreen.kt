@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.TurnLeft
@@ -86,7 +87,8 @@ fun HomeScreen(viewModel: LunetViewModel) {
     val carKeyConnectionState by viewModel.carKeyConnectionState.collectAsState()
     val isCarLocked by viewModel.isCarLocked.collectAsState()
     val carKeyBattery by viewModel.carKeyBattery.collectAsState()
-    val isCarKeyBuzzerActive by viewModel.isCarKeyBuzzerActive.collectAsState()
+    val isCarBuzzerActive by viewModel.isCarBuzzerActive.collectAsState()
+    val isKeyBuzzerActive by viewModel.isKeyBuzzerActive.collectAsState()
     val carKeyActionText by viewModel.carKeyActionText.collectAsState()
     val haptic = LocalHapticFeedback.current
 
@@ -126,15 +128,20 @@ fun HomeScreen(viewModel: LunetViewModel) {
                 connectionState = carKeyConnectionState,
                 isLocked = isCarLocked,
                 batteryLevel = carKeyBattery,
-                isBuzzerActive = isCarKeyBuzzerActive,
+                isCarBuzzerActive = isCarBuzzerActive,
+                isKeyBuzzerActive = isKeyBuzzerActive,
                 actionText = carKeyActionText,
                 onToggleLock = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     viewModel.toggleCarLock()
                 },
-                onToggleBuzzer = {
+                onToggleCarBuzzer = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (isCarKeyBuzzerActive) viewModel.stopCarKeyBuzzer() else viewModel.triggerCarKeyBuzzer()
+                    viewModel.toggleCarBuzzer()
+                },
+                onToggleKeyBuzzer = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    viewModel.toggleKeyBuzzer()
                 },
                 onConnectKey = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -256,12 +263,16 @@ private fun HeroConnectionCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(colors.surface)
-            .border(1.2.dp, if (isConnected) colors.green.copy(alpha = 0.4f) else colors.border, RoundedCornerShape(20.dp))
+            .border(1.2.dp, if (isConnected) colors.green.copy(alpha = 0.4f) else colors.border, RoundedCornerShape(22.dp))
             .padding(20.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             // Header Row: Status Indicator & Protocol Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -302,51 +313,51 @@ private fun HeroConnectionCard(
                 }
             }
 
-            // Body: Large Radar Pulse + Device Details & Status Chips
-            Row(
+            // Center: Big BleRadarRing with Visteon Logo and status inside (148.dp)
+            Box(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
             ) {
                 BleRadarRing(
                     connectionState = connectionState,
                     rssi = rssi,
                     mtu = mtu,
                     onToggleConnection = onConnectClick,
-                    size = 78.dp
+                    size = 148.dp
+                )
+            }
+
+            // Center Device Details
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Visteon Lunet OS 3.0",
+                    color = colors.text,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.3.sp
                 )
 
-                Spacer(modifier = Modifier.width(16.dp))
+                Text(
+                    text = if (isConnected) "Active Cluster Connection" else "ESP32-S3 Dual-Core HUD",
+                    color = colors.textMuted,
+                    fontSize = 12.sp
+                )
+            }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Visteon Lunet OS 3.0",
-                        color = colors.text,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = if (isConnected) "Active Cluster Connection" else "ESP32-S3 Dual-Core HUD",
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isConnected) {
-                            StatusMetricChip(label = "$rssi dBm", subLabel = signalQuality, tint = colors.green)
-                            StatusMetricChip(label = "MTU $mtu", subLabel = "FAST", tint = colors.cyan)
-                        } else {
-                            StatusMetricChip(label = "Visteon-Lunet", subLabel = "TARGET", tint = colors.textMuted)
-                            StatusMetricChip(label = "2.4 GHz", subLabel = "LE", tint = colors.cyan)
-                        }
-                    }
+            // Status Metric Chips Centered
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isConnected) {
+                    StatusMetricChip(label = "$rssi dBm", subLabel = signalQuality, tint = colors.green)
+                    StatusMetricChip(label = "MTU $mtu", subLabel = "FAST", tint = colors.cyan)
+                } else {
+                    StatusMetricChip(label = "Visteon-Lunet", subLabel = "TARGET", tint = colors.textMuted)
+                    StatusMetricChip(label = "2.4 GHz", subLabel = "LE", tint = colors.cyan)
                 }
             }
 
@@ -433,10 +444,12 @@ private fun CarKeyCard(
     connectionState: CarKeyConnectionState,
     isLocked: Boolean,
     batteryLevel: Int?,
-    isBuzzerActive: Boolean,
+    isCarBuzzerActive: Boolean,
+    isKeyBuzzerActive: Boolean,
     actionText: String,
     onToggleLock: () -> Unit,
-    onToggleBuzzer: () -> Unit,
+    onToggleCarBuzzer: () -> Unit,
+    onToggleKeyBuzzer: () -> Unit,
     onConnectKey: () -> Unit
 ) {
     val colors = LunetTheme.colors
@@ -455,14 +468,20 @@ private fun CarKeyCard(
         else -> "Disconnected"
     }
 
+    val activeCardBorder = when {
+        isCarBuzzerActive -> VisteonOrange
+        isKeyBuzzerActive -> colors.cyan
+        else -> colors.border
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(colors.surface)
             .border(
-                1.dp,
-                if (isBuzzerActive) colors.red else colors.border,
+                1.2.dp,
+                activeCardBorder,
                 RoundedCornerShape(16.dp)
             )
             .padding(14.dp)
@@ -545,61 +564,61 @@ private fun CarKeyCard(
                 }
             }
 
-            // Quick Action Buttons: Lock/Unlock + Buzzer
+            // Lock / Unlock Full Width Button
+            Button(
+                onClick = onToggleLock,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.panelAlt
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .border(
+                        1.2.dp,
+                        if (isLocked) colors.cyan.copy(alpha = 0.8f) else colors.amber.copy(alpha = 0.8f),
+                        RoundedCornerShape(12.dp)
+                    )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = null,
+                        tint = if (isLocked) colors.cyan else colors.amber,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (isLocked) "CAR LOCKED (TAP TO UNLOCK)" else "CAR UNLOCKED (TAP TO LOCK)",
+                        color = if (isLocked) colors.cyan else colors.amber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.5.sp
+                    )
+                }
+            }
+
+            // Dual Ring Buttons: Ring Car + Ring Key (Toggle type with highlight kind UI)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Lock / Unlock Button
+                // Button 1: Ring Car (Cluster Alarm)
                 Button(
-                    onClick = onToggleLock,
+                    onClick = onToggleCarBuzzer,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.panelAlt
+                        containerColor = if (isCarBuzzerActive) VisteonOrange else colors.panelAlt
                     ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
                         .border(
-                            1.dp,
-                            if (isLocked) colors.cyan.copy(alpha = 0.8f) else colors.amber.copy(alpha = 0.8f),
-                            RoundedCornerShape(12.dp)
-                        )
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                            contentDescription = null,
-                            tint = if (isLocked) colors.cyan else colors.amber,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (isLocked) "LOCKED" else "UNLOCKED",
-                            color = if (isLocked) colors.cyan else colors.amber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
-                }
-
-                // Buzzer Simulation Button
-                Button(
-                    onClick = onToggleBuzzer,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isBuzzerActive) colors.red else colors.panelAlt
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .border(
-                            1.dp,
-                            if (isBuzzerActive) colors.red else colors.border,
+                            1.2.dp,
+                            if (isCarBuzzerActive) VisteonOrange else colors.border,
                             RoundedCornerShape(12.dp)
                         )
                 ) {
@@ -610,13 +629,50 @@ private fun CarKeyCard(
                         Icon(
                             imageVector = Icons.Default.VolumeUp,
                             contentDescription = null,
-                            tint = if (isBuzzerActive) colors.bg else colors.text,
+                            tint = if (isCarBuzzerActive) colors.bg else VisteonOrange,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isBuzzerActive) "RINGING..." else "BUZZER",
-                            color = if (isBuzzerActive) colors.bg else colors.text,
-                            fontSize = 12.sp,
+                            text = if (isCarBuzzerActive) "RINGING CAR..." else "RING CAR",
+                            color = if (isCarBuzzerActive) colors.bg else colors.text,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                }
+
+                // Button 2: Ring Key (Tracker Buzzer)
+                Button(
+                    onClick = onToggleKeyBuzzer,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isKeyBuzzerActive) colors.cyan else colors.panelAlt
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .border(
+                            1.2.dp,
+                            if (isKeyBuzzerActive) colors.cyan else colors.border,
+                            RoundedCornerShape(12.dp)
+                        )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = null,
+                            tint = if (isKeyBuzzerActive) colors.bg else colors.cyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isKeyBuzzerActive) "RINGING KEY..." else "RING KEY",
+                            color = if (isKeyBuzzerActive) colors.bg else colors.text,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 0.5.sp
@@ -632,7 +688,7 @@ private fun CarKeyCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "1-click: Lock/Unlock  •  2-click: Buzzer",
+                    text = "1-click: Lock/Unlock  •  2-click: Alarm",
                     color = colors.textMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
@@ -640,7 +696,7 @@ private fun CarKeyCard(
                 if (actionText.isNotBlank()) {
                     Text(
                         text = actionText,
-                        color = if (isBuzzerActive) colors.red else colors.cyan,
+                        color = if (isCarBuzzerActive) VisteonOrange else if (isKeyBuzzerActive) colors.cyan else colors.textMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace

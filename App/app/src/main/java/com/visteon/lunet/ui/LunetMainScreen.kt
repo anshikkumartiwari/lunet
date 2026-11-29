@@ -40,7 +40,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.visteon.lunet.ble.BleConnectionState
 import com.visteon.lunet.ui.components.FloatingNavBar
 import com.visteon.lunet.ui.components.PingAlarmOverlay
 import com.visteon.lunet.ui.components.VisteonLogo
@@ -68,7 +67,6 @@ fun LunetMainScreen(viewModel: LunetViewModel) {
 
     val currentTab by viewModel.currentTab.collectAsState()
     val isDarkMode by viewModel.isDarkMode.collectAsState()
-    val connectionState by viewModel.connectionState.collectAsState()
     val isAlarmActive by viewModel.isAlarmActive.collectAsState()
 
     Box(
@@ -81,7 +79,7 @@ fun LunetMainScreen(viewModel: LunetViewModel) {
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Ultra-Clean Top Bar: Logo+Wordmark (Left), Status Pill (Center), Sun/Moon (Right)
+            // Ultra-Clean Top Bar: Logo+Wordmark (Left), Sun/Moon (Right)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -103,38 +101,6 @@ fun LunetMainScreen(viewModel: LunetViewModel) {
                         fontFamily = FontFamily.SansSerif,
                         letterSpacing = 0.5.sp
                     )
-                }
-
-                // Center: Compact live status pill
-                val (dotColor, statusLabel) = when (connectionState) {
-                    BleConnectionState.CONNECTED -> Pair(colors.green, "Connected")
-                    BleConnectionState.SCANNING, BleConnectionState.CONNECTING -> Pair(colors.cyan, "Scanning")
-                    BleConnectionState.DISCONNECTED -> Pair(colors.textMuted, "Offline")
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surface)
-                        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = statusLabel,
-                            color = dotColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            letterSpacing = 0.5.sp
-                        )
-                    }
                 }
 
                 // Right: Icon-only Sun / Moon Theme Toggle
