@@ -598,12 +598,32 @@ static void applyStandaloneNetSyncResult();
 #define PIN_BUZZER_TX       16  // Port 'RS-485' SP3485 Driver Input TXD (drives B pin HIGH when LOW)
 #define PIN_BUZZER_RX       15  // Port 'RS-485' SP3485 Receiver Output RXD (fallback)
 
+// Lock / Unlock Totem-Pole LEDs (GPIO 6)
+static void setLockLeds(bool locked) {
+  pinMode(PIN_LOCK_LEDS, OUTPUT);
+  digitalWrite(PIN_LOCK_LEDS, locked ? LOW : HIGH);
+  Serial.printf("[LOCK-LED] State: %s | GPIO %d -> %s\n",
+                locked ? "LOCKED" : "UNLOCKED",
+                PIN_LOCK_LEDS,
+                locked ? "LOW (Green ON)" : "HIGH (Red ON)");
+}
+
+static void setLockLedsOff() {
+  pinMode(PIN_LOCK_LEDS, INPUT); // High-impedance turns both LEDs off
+  Serial.printf("[LOCK-LED] Both OFF | GPIO %d -> INPUT (Hi-Z)\n", PIN_LOCK_LEDS);
+}
+
 // Non-blocking Buzzer Control Engine (Active 2.4 kHz DC buzzer - plain digitalWrite only)
 static bool     buzzerActive        = false;
 static uint32_t buzzerEndMs         = 0;
 static uint32_t buzzerNextToggleMs  = 0;
 static bool     buzzerPinState      = HIGH; // HIGH = OFF (silent), LOW = ON (ringing)
 static bool     buzzerPulsing       = false;
+
+// Overspeed Warning Engine (Buzzer & Breadboard Alert LED + Red Door Lock LED)
+static bool     overspeedAlertActive  = false;
+static uint32_t overspeedNextToggleMs = 0;
+static bool     overspeedBlinkState   = false; // true = ON (ringing/glowing), false = OFF
 
 static inline void buzzerHardwareWrite(bool on) {
   // Active-LOW control: LOW = Buzzer ON, HIGH = Buzzer OFF
@@ -633,6 +653,44 @@ static void startBuzzerAlert(uint32_t durationMs = 3500, bool pulse = true) {
 }
 
 static void updateBuzzer(uint32_t now) {
+  // 1. Overspeed Alert Handling (Buzzer + Breadboard Alert LED + Red Door Lock LED)
+  if (isOverspeed) {
+    if (!overspeedAlertActive) {
+      overspeedAlertActive = true;
+      overspeedBlinkState = true;
+      buzzerHardwareWrite(true); // Buzzer ON (Active-LOW: GPIO 16 & 15 LOW) + Alert LED ON
+      pinMode(PIN_LOCK_LEDS, OUTPUT);
+      digitalWrite(PIN_LOCK_LEDS, HIGH); // Red Door Lock LED ON
+      overspeedNextToggleMs = now + 160;
+      Serial.println("[OVERSPEED] Speed crossing 80! Buzzer ON & Red/Alert LEDs blinking");
+    } else if (now >= overspeedNextToggleMs) {
+      overspeedBlinkState = !overspeedBlinkState;
+      if (overspeedBlinkState) {
+        buzzerHardwareWrite(true); // Buzzer ON + Alert LED ON
+        pinMode(PIN_LOCK_LEDS, OUTPUT);
+        digitalWrite(PIN_LOCK_LEDS, HIGH); // Red Door Lock LED ON
+        overspeedNextToggleMs = now + 160; // 160ms ON
+      } else {
+        buzzerHardwareWrite(false); // Buzzer OFF (silent) + Alert LED OFF
+        pinMode(PIN_LOCK_LEDS, INPUT); // Both Lock LEDs OFF (Hi-Z)
+        overspeedNextToggleMs = now + 100; // 100ms OFF
+      }
+    }
+    return; // Overspeed takes top priority while active
+  }
+
+  // Speed brought back down: restore buzzer and lock LEDs to normal vehicle state
+  if (overspeedAlertActive) {
+    overspeedAlertActive = false;
+    overspeedBlinkState = false;
+    if (!buzzerActive) {
+      buzzerHardwareWrite(false); // Silence buzzer (HIGH)
+    }
+    setLockLeds(vs.doorsLocked); // Restore Green (Locked) or Red (Unlocked)
+    Serial.println("[OVERSPEED] Speed normal. Buzzer silenced, Lock LEDs restored to vehicle state");
+  }
+
+  // 2. Standard timed buzzer alert (e.g. key fob double-click or app ring car)
   if (!buzzerActive) return;
 
   if (now >= buzzerEndMs) {
@@ -645,21 +703,6 @@ static void updateBuzzer(uint32_t now) {
     buzzerHardwareWrite(nextOn);
     buzzerNextToggleMs = now + (nextOn ? 160 : 90); // 160ms ON, 90ms OFF pause
   }
-}
-
-// Lock / Unlock Totem-Pole LEDs (GPIO 6)
-static void setLockLeds(bool locked) {
-  pinMode(PIN_LOCK_LEDS, OUTPUT);
-  digitalWrite(PIN_LOCK_LEDS, locked ? LOW : HIGH);
-  Serial.printf("[LOCK-LED] State: %s | GPIO %d -> %s\n",
-                locked ? "LOCKED" : "UNLOCKED",
-                PIN_LOCK_LEDS,
-                locked ? "LOW (Green ON)" : "HIGH (Red ON)");
-}
-
-static void setLockLedsOff() {
-  pinMode(PIN_LOCK_LEDS, INPUT); // High-impedance turns both LEDs off
-  Serial.printf("[LOCK-LED] Both OFF | GPIO %d -> INPUT (Hi-Z)\n", PIN_LOCK_LEDS);
 }
 
 static inline uint32_t modeAccentColor() {
@@ -3470,7 +3513,9 @@ static void stepPhysicsAndAnimations(uint32_t now) {
 
   // Overspeed Detection & Full-Screen Pulsing Red Warning Flash
   bool prevOverspeed = isOverspeed;
-  isOverspeed = (vs.speedKmh > (float)vs.speedLimitKmh + 0.5f);
+  float curSpdVal = vs.useMph ? (vs.speedKmh * 0.621371f) : vs.speedKmh;
+  float limitSpdVal = vs.useMph ? ((float)vs.speedLimitKmh * 0.621371f) : (float)vs.speedLimitKmh;
+  isOverspeed = (curSpdVal > limitSpdVal + 0.5f) || (vs.useMph && curSpdVal >= 80.0f) || (!vs.useMph && vs.speedKmh > 80.5f);
   if (prevOverspeed != isOverspeed) vs.adasDirty = true;
 
   if (overspeedOverlay) {
