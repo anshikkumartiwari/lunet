@@ -378,36 +378,49 @@ class CarKeyManager(
 
             Log.i(tag, "Car Key services discovered successfully (${gatt.services.size} services)")
 
-            var buttonChar: BluetoothGattCharacteristic? = null
-            var batteryChar: BluetoothGattCharacteristic? = null
+            // 1. Direct standard service & characteristic lookup (Immediate Alert 0x1802 -> 0x2A06)
+            val alertService = gatt.getService(CarKeyBleConstants.SERVICE_IMMEDIATE_ALERT)
+                ?: gatt.services.find { it.uuid.toString().contains("1802", ignoreCase = true) }
+            alertLevelChar = alertService?.getCharacteristic(CarKeyBleConstants.CHAR_ALERT_LEVEL)
+                ?: alertService?.characteristics?.find { it.uuid.toString().contains("2a06", ignoreCase = true) }
 
-            // Inspect all services and characteristics for maximum compatibility with any iTAG variant
-            for (service in gatt.services) {
-                val sUuid = service.uuid.toString().lowercase()
-                Log.d(tag, "Service: $sUuid")
-                for (char in service.characteristics) {
-                    val cUuid = char.uuid.toString().lowercase()
-                    Log.d(tag, "  Char: $cUuid, properties=0x${Integer.toHexString(char.properties)}")
+            Log.i(tag, "Immediate Alert Service 0x1802: ${alertService?.uuid}, Alert Level Char 0x2A06: ${alertLevelChar?.uuid}")
 
-                    // Immediate Alert Characteristic 0x2A06 (Service 0x1802)
-                    if (cUuid.contains("2a06") || sUuid.contains("1802")) {
-                        alertLevelChar = char
-                        Log.i(tag, "-> Bound Immediate Alert Char (0x2A06): $cUuid")
-                    }
-                    // Vendor Command Write 0xFFE2 (Service 0xFFE0)
-                    if (cUuid.contains("ffe2")) {
-                        cmdWriteChar = char
-                        Log.i(tag, "-> Bound Vendor Command Write Char (0xFFE2): $cUuid")
-                    }
-                    // Button Notify 0xFFE1 (Service 0xFFE0)
-                    if (cUuid.contains("ffe1")) {
-                        buttonChar = char
-                        Log.i(tag, "-> Bound Button Notify Char (0xFFE1): $cUuid")
-                    }
-                    // Battery Level 0x2A19 (Service 0x180F)
-                    if (cUuid.contains("2a19") || sUuid.contains("180f")) {
-                        batteryChar = char
-                        Log.i(tag, "-> Bound Battery Level Char (0x2A19): $cUuid")
+            val vendorService = gatt.getService(CarKeyBleConstants.SERVICE_VENDOR)
+                ?: gatt.services.find { it.uuid.toString().contains("ffe0", ignoreCase = true) }
+            cmdWriteChar = vendorService?.getCharacteristic(CarKeyBleConstants.CHAR_COMMAND_WRITE)
+                ?: vendorService?.characteristics?.find { it.uuid.toString().contains("ffe2", ignoreCase = true) }
+
+            var buttonChar = vendorService?.getCharacteristic(CarKeyBleConstants.CHAR_BUTTON_NOTIFY)
+                ?: vendorService?.characteristics?.find { it.uuid.toString().contains("ffe1", ignoreCase = true) }
+
+            val battService = gatt.getService(CarKeyBleConstants.SERVICE_BATTERY)
+                ?: gatt.services.find { it.uuid.toString().contains("180f", ignoreCase = true) }
+            var batteryChar = battService?.getCharacteristic(CarKeyBleConstants.CHAR_BATTERY_LEVEL)
+                ?: battService?.characteristics?.find { it.uuid.toString().contains("2a19", ignoreCase = true) }
+
+            // Secondary search if direct UUID lookups did not match
+            if (alertLevelChar == null || buttonChar == null) {
+                for (service in gatt.services) {
+                    val sUuid = service.uuid.toString().lowercase()
+                    for (char in service.characteristics) {
+                        val cUuid = char.uuid.toString().lowercase()
+                        if (alertLevelChar == null && cUuid.contains("2a06")) {
+                            alertLevelChar = char
+                            Log.i(tag, "Discovered Alert Level Char: ${char.uuid}")
+                        }
+                        if (cmdWriteChar == null && cUuid.contains("ffe2")) {
+                            cmdWriteChar = char
+                            Log.i(tag, "Discovered Vendor Command Char: ${char.uuid}")
+                        }
+                        if (buttonChar == null && cUuid.contains("ffe1")) {
+                            buttonChar = char
+                            Log.i(tag, "Discovered Button Notify Char: ${char.uuid}")
+                        }
+                        if (batteryChar == null && cUuid.contains("2a19")) {
+                            batteryChar = char
+                            Log.i(tag, "Discovered Battery Level Char: ${char.uuid}")
+                        }
                     }
                 }
             }
@@ -436,6 +449,14 @@ class CarKeyManager(
                     gatt.readCharacteristic(bChar)
                 }
             }
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            Log.i(tag, "onCharacteristicWrite [${characteristic.uuid}]: status=$status (SUCCESS=${status == BluetoothGatt.GATT_SUCCESS})")
         }
 
         override fun onCharacteristicChanged(
@@ -585,8 +606,8 @@ class CarKeyManager(
         _isBuzzerActive.value = true
         _lastActionText.value = "Ringing Key..."
 
-        // 1. Hardware Write to iTAG: Write 0x02 to Immediate Alert 0x2A06 & 0xFFE2
-        writeBuzzerPayload(0x02.toByte())
+        // 1. Exact GATT write per iTAG profile: write 0x01 (Mild Alert) to 0x2A06 with WRITE_TYPE_DEFAULT
+        writeBuzzerPayload(0x01.toByte())
 
         // 2. Touch feedback only (short 50ms tap, phone itself stays silent)
         try {
@@ -635,48 +656,67 @@ class CarKeyManager(
             return
         }
 
-        val payload = byteArrayOf(level)
+        scope.launch {
+            val payload = byteArrayOf(level)
 
-        // 1. Write to Immediate Alert characteristic 0x2A06 (Service 0x1802)
-        alertLevelChar?.let { char ->
-            writeCharDirect(gatt, char, payload)
-        }
+            // Step 2: Service Lookup (Immediate Alert 0x1802)
+            val alertService = gatt.getService(CarKeyBleConstants.SERVICE_IMMEDIATE_ALERT)
+                ?: gatt.services.find { it.uuid.toString().contains("1802", ignoreCase = true) }
 
-        // 2. Also write to Vendor Command Write characteristic 0xFFE2 (Service 0xFFE0)
-        cmdWriteChar?.let { char ->
-            scope.launch {
-                delay(40)
-                writeCharDirect(gatt, char, payload)
+            // Step 3: Characteristic Lookup (Alert Level 0x2A06)
+            val alertChar = alertService?.getCharacteristic(CarKeyBleConstants.CHAR_ALERT_LEVEL)
+                ?: alertService?.characteristics?.find { it.uuid.toString().contains("2a06", ignoreCase = true) }
+                ?: alertLevelChar
+
+            // Step 4: Write Payload with WRITE_TYPE_DEFAULT
+            if (alertChar != null) {
+                Log.i(tag, "Step 4: Writing payload 0x${Integer.toHexString(level.toInt())} to 0x2A06 using WRITE_TYPE_DEFAULT")
+                writeGattChar(gatt, alertChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            } else {
+                Log.w(tag, "Immediate Alert Characteristic 0x2A06 not found on key fob!")
+            }
+
+            // Step 5: Fallback write to Vendor Characteristic 0xFFE2 (under 0xFFE0)
+            delay(60)
+            val vendorService = gatt.getService(CarKeyBleConstants.SERVICE_VENDOR)
+                ?: gatt.services.find { it.uuid.toString().contains("ffe0", ignoreCase = true) }
+
+            val vendorChar = vendorService?.getCharacteristic(CarKeyBleConstants.CHAR_COMMAND_WRITE)
+                ?: vendorService?.characteristics?.find { it.uuid.toString().contains("ffe2", ignoreCase = true) }
+                ?: cmdWriteChar
+
+            if (vendorChar != null) {
+                Log.i(tag, "Writing fallback payload 0x${Integer.toHexString(level.toInt())} to Vendor Cmd 0xFFE2 using WRITE_TYPE_DEFAULT")
+                writeGattChar(gatt, vendorChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun writeCharDirect(gatt: BluetoothGatt, char: BluetoothGattCharacteristic, data: ByteArray) {
-        try {
-            val props = char.properties
-            val writeType = if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            } else if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            } else {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            }
+    private fun writeGattChar(
+        gatt: BluetoothGatt,
+        char: BluetoothGattCharacteristic,
+        data: ByteArray,
+        writeType: Int = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+    ): Boolean {
+        return try {
+            char.writeType = writeType
+            @Suppress("DEPRECATION")
+            char.value = data
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val res = gatt.writeCharacteristic(char, data, writeType)
-                Log.d(tag, "writeCharDirect to ${char.uuid}: code=$res, type=$writeType, val=0x${Integer.toHexString(data[0].toInt())}")
+                Log.i(tag, "writeGattChar ${char.uuid} val=0x${Integer.toHexString(data[0].toInt())}: code=$res")
+                res == 0
             } else {
                 @Suppress("DEPRECATION")
-                char.value = data
-                @Suppress("DEPRECATION")
-                char.writeType = writeType
-                @Suppress("DEPRECATION")
                 val res = gatt.writeCharacteristic(char)
-                Log.d(tag, "writeCharDirect to ${char.uuid}: success=$res, type=$writeType, val=0x${Integer.toHexString(data[0].toInt())}")
+                Log.i(tag, "writeGattChar ${char.uuid} val=0x${Integer.toHexString(data[0].toInt())}: res=$res")
+                res
             }
         } catch (e: Exception) {
-            Log.w(tag, "writeCharDirect failed on ${char.uuid}: ${e.message}")
+            Log.e(tag, "writeGattChar failed on ${char.uuid}: ${e.message}", e)
+            false
         }
     }
 }
