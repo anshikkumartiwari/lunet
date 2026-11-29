@@ -594,8 +594,9 @@ static void applyStandaloneNetSyncResult();
 // -----------------------------------------------------------------------------
 // Hardware Peripheral Pin Configuration (Waveshare ESP32-S3-Touch-LCD-4.3)
 // -----------------------------------------------------------------------------
-#define PIN_LOCK_LEDS   6   // Port 'Sensor AD' (LOW = Green Locked, HIGH = Red Unlocked, INPUT = Off)
-#define PIN_BUZZER      15  // Port 'RS-485' B pin (Active-LOW via 2N2222: LOW = ON, HIGH = OFF)
+#define PIN_LOCK_LEDS       6   // Port 'Sensor AD' (LOW = Green Locked, HIGH = Red Unlocked, INPUT = Off)
+#define PIN_BUZZER_TX       16  // Port 'RS-485' SP3485 Driver Input TXD (drives B pin HIGH when LOW)
+#define PIN_BUZZER_RX       15  // Port 'RS-485' SP3485 Receiver Output RXD (fallback)
 
 // Non-blocking Buzzer Control Engine (Active 2.4 kHz DC buzzer - plain digitalWrite only)
 static bool     buzzerActive        = false;
@@ -606,7 +607,9 @@ static bool     buzzerPulsing       = false;
 
 static inline void buzzerHardwareWrite(bool on) {
   // Active-LOW control: LOW = Buzzer ON, HIGH = Buzzer OFF
-  digitalWrite(PIN_BUZZER, on ? LOW : HIGH);
+  // Drive both GPIO 16 (TXD) and GPIO 15 (RXD) active-LOW so neither pin is missed regardless of board revision
+  digitalWrite(PIN_BUZZER_TX, on ? LOW : HIGH);
+  digitalWrite(PIN_BUZZER_RX, on ? LOW : HIGH);
   buzzerPinState = on ? LOW : HIGH;
 }
 
@@ -615,6 +618,7 @@ static void stopBuzzer() {
   buzzerActive = false;
   buzzerEndMs = 0;
   buzzerPulsing = false;
+  Serial.printf("[BUZZER] Alert OFF -> HIGH (silent) on GPIO %d & %d\n", PIN_BUZZER_TX, PIN_BUZZER_RX);
 }
 
 static void startBuzzerAlert(uint32_t durationMs = 3500, bool pulse = true) {
@@ -622,8 +626,10 @@ static void startBuzzerAlert(uint32_t durationMs = 3500, bool pulse = true) {
   buzzerActive = true;
   buzzerEndMs = now + durationMs;
   buzzerPulsing = pulse;
-  buzzerHardwareWrite(true); // Turn ON immediately (LOW)
+  buzzerHardwareWrite(true); // Turn ON immediately (LOW on GPIO 16 & 15)
   buzzerNextToggleMs = now + (pulse ? 160 : durationMs);
+  Serial.printf("[BUZZER] Alert ON -> Active-LOW on GPIO %d & %d (duration %u ms)\n",
+                PIN_BUZZER_TX, PIN_BUZZER_RX, durationMs);
 }
 
 static void updateBuzzer(uint32_t now) {
@@ -645,10 +651,15 @@ static void updateBuzzer(uint32_t now) {
 static void setLockLeds(bool locked) {
   pinMode(PIN_LOCK_LEDS, OUTPUT);
   digitalWrite(PIN_LOCK_LEDS, locked ? LOW : HIGH);
+  Serial.printf("[LOCK-LED] State: %s | GPIO %d -> %s\n",
+                locked ? "LOCKED" : "UNLOCKED",
+                PIN_LOCK_LEDS,
+                locked ? "LOW (Green ON)" : "HIGH (Red ON)");
 }
 
 static void setLockLedsOff() {
   pinMode(PIN_LOCK_LEDS, INPUT); // High-impedance turns both LEDs off
+  Serial.printf("[LOCK-LED] Both OFF | GPIO %d -> INPUT (Hi-Z)\n", PIN_LOCK_LEDS);
 }
 
 static inline uint32_t modeAccentColor() {
@@ -3775,12 +3786,14 @@ void setup() {
   Serial.println("\n[VISTEON LUNET OS 3.0] Booting...");
 
   // Initialize Active Buzzer immediately (Active-LOW: HIGH = silent, strictly avoid tone()/PWM)
-  pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, HIGH);
+  // Waveshare 4.3 RS485 transceiver uses GPIO 16 (TXD / DI) to drive B pin HIGH, and GPIO 15 (RXD / RO)
+  pinMode(PIN_BUZZER_TX, OUTPUT);
+  digitalWrite(PIN_BUZZER_TX, HIGH);
+  pinMode(PIN_BUZZER_RX, OUTPUT);
+  digitalWrite(PIN_BUZZER_RX, HIGH);
 
   // Initialize Lock/Unlock Totem-Pole LEDs (Boot default: OUTPUT, LOW -> Green ON / Locked)
-  pinMode(PIN_LOCK_LEDS, OUTPUT);
-  digitalWrite(PIN_LOCK_LEDS, vs.doorsLocked ? LOW : HIGH);
+  setLockLeds(vs.doorsLocked);
 
   board = new Board();
   board->init();
@@ -3804,6 +3817,11 @@ void setup() {
   initOverspeedOverlay();
   buildShell();
   showBootSplash();
+
+  // Re-assert hardware pins after full board initialization
+  setLockLeds(vs.doorsLocked);
+  buzzerHardwareWrite(false);
+
   Serial.println("[VISTEON LUNET OS 3.0] Online (Park Mode).");
 }
 
