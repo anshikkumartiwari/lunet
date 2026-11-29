@@ -1,20 +1,28 @@
 package com.visteon.lunet
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.nfc.NdefMessage
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import com.visteon.lunet.ble.BleConnectionState
 import com.visteon.lunet.ui.LunetMainScreen
 import com.visteon.lunet.ui.theme.LunetAppTheme
 import com.visteon.lunet.viewmodel.LunetViewModel
 
 class MainActivity : ComponentActivity() {
 
+    private val tag = "MainActivity"
     private val viewModel: LunetViewModel by viewModels()
 
     private val requestPermissionsLauncher = registerForActivityResult(
@@ -40,6 +48,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        handleNfcOrLaunchIntent(intent)
         requestRequiredPermissions()
 
         setContent {
@@ -50,9 +59,89 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNfcOrLaunchIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
-        (application as? LunetApp)?.telephonyBridge?.registerCallListener()
+        val app = application as? LunetApp
+        app?.telephonyBridge?.registerCallListener()
+
+        // Auto-connect on open / tap if permissions already granted and currently disconnected
+        if (hasBluetoothPermissions()) {
+            if (viewModel.connectionState.value == BleConnectionState.DISCONNECTED) {
+                viewModel.connect()
+            }
+            app?.carKeyManager?.autoConnectIfSaved()
+        }
+    }
+
+    private fun handleNfcOrLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        val isNfc = action == NfcAdapter.ACTION_NDEF_DISCOVERED ||
+                    action == NfcAdapter.ACTION_TECH_DISCOVERED ||
+                    action == NfcAdapter.ACTION_TAG_DISCOVERED ||
+                    action == Intent.ACTION_VIEW
+
+        if (!isNfc && intent.data == null) return
+
+        Log.i(tag, "NFC/Launch Intent received: action=$action, data=${intent.data}")
+
+        var macParam: String? = null
+
+        // 1. Deep link query param: lunet://connect?mac=XX:XX:XX:XX:XX:XX
+        intent.data?.let { uri ->
+            if (uri.scheme.equals("lunet", ignoreCase = true)) {
+                macParam = uri.getQueryParameter("mac")
+            }
+        }
+
+        // 2. Scan NDEF raw records for a Bluetooth MAC address pattern
+        if (macParam == null) {
+            val rawMessages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES, NdefMessage::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+            }
+            rawMessages?.forEach { msg ->
+                if (msg is NdefMessage) {
+                    for (record in msg.records) {
+                        try {
+                            val payload = String(record.payload, Charsets.UTF_8)
+                            val macRegex = Regex("([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})")
+                            val match = macRegex.find(payload)
+                            if (match != null) {
+                                macParam = match.value
+                                break
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+
+        if (macParam != null) {
+            Log.i(tag, "Extracted Cluster MAC from NFC: $macParam")
+        }
+
+        if (hasBluetoothPermissions()) {
+            viewModel.connect(macParam)
+            (application as? LunetApp)?.carKeyManager?.autoConnectIfSaved()
+        }
+    }
+
+    private fun hasBluetoothPermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     private fun requestRequiredPermissions() {

@@ -79,9 +79,11 @@ class LunetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // BLE Actions
-    fun connect() {
+    val lastKnownClusterMac: StateFlow<String?> = app.bleManager.lastKnownMac
+
+    fun connect(targetMac: String? = null) {
         app.startBleForegroundService()
-        app.bleManager.startScan()
+        app.bleManager.connectDirectOrScan(targetMac)
     }
 
     fun disconnect() {

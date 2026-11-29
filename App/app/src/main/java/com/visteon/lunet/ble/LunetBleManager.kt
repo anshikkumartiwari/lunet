@@ -62,6 +62,8 @@ class LunetBleManager(private val context: Context) {
     private var activeGatt: BluetoothGatt? = null
     private var lunetCharacteristic: BluetoothGattCharacteristic? = null
     private var lastKnownMacAddress: String? = null
+    private val _lastKnownMac = MutableStateFlow<String?>(null)
+    val lastKnownMac: StateFlow<String?> = _lastKnownMac.asStateFlow()
 
     // StateFlows for UI
     private val _connectionState = MutableStateFlow(BleConnectionState.DISCONNECTED)
@@ -84,6 +86,7 @@ class LunetBleManager(private val context: Context) {
     init {
         lastKnownMacAddress = context.getSharedPreferences("lunet_ble", Context.MODE_PRIVATE)
             .getString("last_mac", null)
+        _lastKnownMac.value = lastKnownMacAddress
         startWriteWorker()
     }
 
@@ -189,6 +192,33 @@ class LunetBleManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    fun connectDirectOrScan(targetMac: String? = null) {
+        if (!hasBleConnectPermission() && !hasBleScanPermission()) {
+            Log.w(tag, "connectDirectOrScan skipped: Missing BLE permissions")
+            return
+        }
+
+        val mac = targetMac?.trim()?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) } ?: lastKnownMacAddress
+        val adapter = bluetoothAdapter
+
+        if (!mac.isNullOrBlank() && adapter != null && adapter.isEnabled && hasBleConnectPermission()) {
+            try {
+                val device = adapter.getRemoteDevice(mac)
+                if (device != null) {
+                    Log.i(tag, "Attempting instant direct GATT connection to cluster ($mac)...")
+                    connectToDevice(device)
+                    // Start concurrent low-latency scan as fallback
+                    startScan()
+                    return
+                }
+            } catch (e: Exception) {
+                Log.w(tag, "Direct connect to $mac failed, falling back to scan: ${e.message}")
+            }
+        }
+        startScan()
+    }
+
+    @SuppressLint("MissingPermission")
     fun startScan() {
         if (!hasBleScanPermission()) {
             Log.w(tag, "BLE startScan skipped: BLUETOOTH_SCAN permission not yet granted")
@@ -260,6 +290,7 @@ class LunetBleManager(private val context: Context) {
         Log.i(tag, "Connecting to $safeName (${device.address})...")
 
         lastKnownMacAddress = device.address
+        _lastKnownMac.value = device.address
         context.getSharedPreferences("lunet_ble", Context.MODE_PRIVATE)
             .edit()
             .putString("last_mac", device.address)

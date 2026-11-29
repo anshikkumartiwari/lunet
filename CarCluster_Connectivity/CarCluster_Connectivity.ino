@@ -3076,6 +3076,10 @@ static void startBle() {
   adv->start();
   bleReady = true;
   appendBleLog("SYS", "BLE 5.0 Active (MTU 247)");
+  char macLog[48];
+  snprintf(macLog, sizeof(macLog), "MAC: %s", BLEDevice::getAddress().toString().c_str());
+  appendBleLog("SYS", macLog);
+  Serial.printf("[BLE] Device MAC: %s\n", BLEDevice::getAddress().toString().c_str());
 }
 
 // Force-disconnects any active phone session and cleanly restarts BLE advertising
