@@ -17,7 +17,6 @@ import com.visteon.lunet.bridge.MediaBridgeManager
 import com.visteon.lunet.bridge.PhoneFinderManager
 import com.visteon.lunet.bridge.SyncEngine
 import com.visteon.lunet.bridge.TelephonyBridgeManager
-import com.visteon.lunet.bridge.VideoCastManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,8 +45,6 @@ class LunetApp : Application() {
     lateinit var syncEngine: SyncEngine
         private set
     lateinit var carKeyManager: CarKeyManager
-        private set
-    lateinit var videoCastManager: VideoCastManager
         private set
 
     // Feature toggles for Bridge screen
@@ -117,10 +114,6 @@ class LunetApp : Application() {
                     startCarBuzzer()
                 }
             }
-        }
-
-        videoCastManager = VideoCastManager(this) { packet ->
-            bleManager.enqueuePacket(packet)
         }
 
         observeIncomingBlePackets()
@@ -282,16 +275,6 @@ class LunetApp : Application() {
             pkt == "EVT:BUZZER:STOP" -> {
                 _isCarBuzzerActive.value = false
                 _telemetry.value = _telemetry.value.copy(latestAlertText = "Car Alarm Silenced")
-            }
-            pkt.startsWith("NET:IP|") -> {
-                val ip = pkt.substringAfter("NET:IP|").trim()
-                if (ip.isNotEmpty() && ip != "DISCONNECTED") {
-                    videoCastManager.setClusterIp(ip)
-                    Log.i(tag, "Discovered Cluster IP: $ip")
-                }
-            }
-            pkt == "EVT:CAST:STOPPED" -> {
-                videoCastManager.stopCasting()
             }
         }
     }

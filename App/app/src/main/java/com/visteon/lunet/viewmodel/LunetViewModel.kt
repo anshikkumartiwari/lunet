@@ -13,7 +13,6 @@ import com.visteon.lunet.ble.NavDirection
 import com.visteon.lunet.bridge.CallState
 import com.visteon.lunet.bridge.CarKeyConnectionState
 import com.visteon.lunet.bridge.MediaPlaybackInfo
-import com.visteon.lunet.bridge.VideoCastState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,20 +52,6 @@ class LunetViewModel(application: Application) : AndroidViewModel(application) {
     val isCarKeyBuzzerActive: StateFlow<Boolean> = app.carKeyManager.isBuzzerActive
     val carKeyActionText: StateFlow<String> = app.carKeyManager.lastActionText
     val carKeyDeviceName: StateFlow<String> = app.carKeyManager.deviceName
-
-    // Video Cast (Wireless Display to ESP32 LCD)
-    val videoCastState: StateFlow<VideoCastState> = app.videoCastManager.castState
-    val videoCastFps: StateFlow<Float> = app.videoCastManager.currentFps
-    val videoCastProgress: StateFlow<Float> = app.videoCastManager.progressPercent
-    val videoCastTitle: StateFlow<String> = app.videoCastManager.videoTitle
-    val videoCastClusterIp: StateFlow<String> = app.videoCastManager.clusterIp
-    val videoCastStatus: StateFlow<String> = app.videoCastManager.statusMessage
-
-    fun setVideoCastIp(ip: String) = app.videoCastManager.setClusterIp(ip)
-    fun startVideoCast(uri: android.net.Uri?, name: String? = null) = app.videoCastManager.startCasting(uri, name)
-    fun startDemoVideoCast() = app.videoCastManager.startDemoCasting()
-    fun togglePauseVideoCast() = app.videoCastManager.togglePause()
-    fun stopVideoCast() = app.videoCastManager.stopCasting()
 
     // Sync toggles
     val syncMusic = app.syncMusicEnabled

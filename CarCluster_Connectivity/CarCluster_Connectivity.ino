@@ -590,9 +590,6 @@ static void restartBleAdvertising();
 static void refreshVehicleWidgets();
 static void triggerStandaloneWeatherSync();
 static void applyStandaloneNetSyncResult();
-static void openVideoCastModal();
-static void closeVideoCastModal();
-static void updateVideoCast(uint32_t now);
 
 // -----------------------------------------------------------------------------
 // Hardware Peripheral Pin Configuration (Waveshare ESP32-S3-Touch-LCD-4.3)
@@ -2729,225 +2726,6 @@ static void buildPageConnect() {
 }
 
 // -----------------------------------------------------------------------------
-// Lunet Video Cast Engine (Wi-Fi TCP Streaming at 320x180 RGB565)
-// -----------------------------------------------------------------------------
-static const uint16_t CAST_W = 320;
-static const uint16_t CAST_H = 180;
-static const uint32_t CAST_BUF_SIZE = CAST_W * CAST_H * sizeof(lv_color_t); // 115,200 bytes
-
-static lv_color_t *castCanvasBuf      = nullptr;
-static lv_obj_t   *castModal          = nullptr;
-static lv_obj_t   *castCanvas         = nullptr;
-static lv_obj_t   *castFpsLbl         = nullptr;
-static bool        castActive         = false;
-static uint32_t    castFramesReceived = 0;
-static uint32_t    castLastFpsTime    = 0;
-static uint32_t    castFpsCount       = 0;
-
-static WiFiServer  videoServer(8888);
-static WiFiClient  videoClient;
-
-enum CastRxState {
-  CAST_RX_IDLE,
-  CAST_RX_HEADER,
-  CAST_RX_PAYLOAD
-};
-static CastRxState castRxState = CAST_RX_IDLE;
-static uint8_t     castHdrBuf[12];
-static uint32_t    castHdrRead = 0;
-static uint32_t    castPayloadExpected = 0;
-static uint32_t    castPayloadRead = 0;
-
-static void closeVideoCastModal() {
-  if (castModal) {
-    lv_obj_del(castModal);
-    castModal = nullptr;
-    castCanvas = nullptr;
-    castFpsLbl = nullptr;
-  }
-  castActive = false;
-  castRxState = CAST_RX_IDLE;
-  castHdrRead = 0;
-  castPayloadRead = 0;
-  if (videoClient && videoClient.connected()) {
-    videoClient.stop();
-  }
-  sendBlePacket("EVT:CAST:STOPPED");
-}
-
-static void openVideoCastModal() {
-  if (castModal) return;
-  castActive = true;
-  castFramesReceived = 0;
-  castFpsCount = 0;
-  castLastFpsTime = millis();
-  castRxState = CAST_RX_HEADER;
-  castHdrRead = 0;
-  castPayloadRead = 0;
-
-  // Create darkened backdrop overlay on lv_layer_top()
-  castModal = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(castModal, 560, 360);
-  lv_obj_center(castModal);
-  lv_obj_set_style_bg_color(castModal, lv_color_hex(pal().surfaceDeep), 0);
-  lv_obj_set_style_border_color(castModal, lv_color_hex(pal().cyan), 0);
-  lv_obj_set_style_border_width(castModal, 2, 0);
-  lv_obj_set_style_radius(castModal, 16, 0);
-  lv_obj_set_style_shadow_width(castModal, 40, 0);
-  lv_obj_set_style_shadow_color(castModal, lv_color_black(), 0);
-  lv_obj_set_style_shadow_opa(castModal, LV_OPA_80, 0);
-  lv_obj_clear_flag(castModal, LV_OBJ_FLAG_SCROLLABLE);
-
-  // Header Title
-  makeLabel(castModal, LV_SYMBOL_VIDEO "  LUNET WIRELESS DISPLAY", FONT_MD, pal().cyan, 16, 12);
-
-  // Live Badge
-  lv_obj_t *badge = lv_obj_create(castModal);
-  lv_obj_set_pos(badge, 330, 10);
-  lv_obj_set_size(badge, 76, 26);
-  lv_obj_set_style_bg_color(badge, lv_color_hex(pal().red), 0);
-  lv_obj_set_style_radius(badge, 6, 0);
-  lv_obj_set_style_border_width(badge, 0, 0);
-  lv_obj_clear_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
-  makeLabel(badge, "● LIVE", FONT_XS, 0xFFFFFF, 8, 4);
-
-  // Close Button
-  makeBtn(castModal, LV_SYMBOL_CLOSE " CLOSE", 430, 8, 106, 30, [](lv_event_t *e) {
-    closeVideoCastModal();
-  });
-
-  // Canvas container
-  lv_obj_t *cBox = lv_obj_create(castModal);
-  lv_obj_set_pos(cBox, 116, 50);
-  lv_obj_set_size(cBox, CAST_W + 8, CAST_H + 8);
-  lv_obj_set_style_bg_color(cBox, lv_color_black(), 0);
-  lv_obj_set_style_border_color(cBox, lv_color_hex(pal().border), 0);
-  lv_obj_set_style_border_width(cBox, 1, 0);
-  lv_obj_set_style_radius(cBox, 8, 0);
-  lv_obj_clear_flag(cBox, LV_OBJ_FLAG_SCROLLABLE);
-
-  // Video Canvas
-  if (!castCanvasBuf) {
-    castCanvasBuf = (lv_color_t *)heap_caps_malloc(CAST_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!castCanvasBuf) castCanvasBuf = (lv_color_t *)malloc(CAST_BUF_SIZE);
-    if (castCanvasBuf) memset(castCanvasBuf, 0, CAST_BUF_SIZE);
-  }
-
-  if (castCanvasBuf) {
-    castCanvas = lv_canvas_create(cBox);
-    lv_canvas_set_buffer(castCanvas, castCanvasBuf, CAST_W, CAST_H, LV_IMG_CF_TRUE_COLOR);
-    lv_obj_center(castCanvas);
-  }
-
-  // Footer / Status
-  char statBuf[100];
-  snprintf(statBuf, sizeof(statBuf), "IP: %s:8888 | Waiting for video stream...",
-           WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "Connecting Wi-Fi");
-  castFpsLbl = makeLabel(castModal, statBuf, FONT_XS, pal().muted, 16, 260, 520);
-}
-
-static void updateVideoCast(uint32_t now) {
-  // Check for new TCP clients on port 8888
-  if (videoServer.hasClient()) {
-    if (!videoClient || !videoClient.connected()) {
-      videoClient = videoServer.available();
-      if (videoClient && videoClient.connected()) {
-        Serial.printf("[CAST] Video client connected from %s\n", videoClient.remoteIP().toString().c_str());
-        castRxState = CAST_RX_HEADER;
-        castHdrRead = 0;
-        castPayloadRead = 0;
-        openVideoCastModal();
-      }
-    }
-  }
-
-  if (!videoClient || !videoClient.connected()) {
-    if (castActive && castFramesReceived > 0) {
-      if (castFpsLbl) {
-        setLabelIfChanged(castFpsLbl, "Stream completed. Tap CLOSE to return.");
-      }
-    }
-    return;
-  }
-
-  // Read video stream non-blockingly
-  int availableBytes = videoClient.available();
-  while (availableBytes > 0) {
-    if (castRxState == CAST_RX_HEADER) {
-      int toRead = 12 - castHdrRead;
-      int n = videoClient.read(castHdrBuf + castHdrRead, toRead);
-      if (n > 0) {
-        castHdrRead += n;
-        availableBytes -= n;
-        if (castHdrRead >= 12) {
-          // Check magic 'VID0' (0x56, 0x49, 0x44, 0x30)
-          if (castHdrBuf[0] == 'V' && castHdrBuf[1] == 'I' && castHdrBuf[2] == 'D' && castHdrBuf[3] == '0') {
-            uint16_t w = (uint16_t)(castHdrBuf[4] | (castHdrBuf[5] << 8));
-            uint16_t h = (uint16_t)(castHdrBuf[6] | (castHdrBuf[7] << 8));
-            uint32_t len = (uint32_t)(castHdrBuf[8] | (castHdrBuf[9] << 8) | (castHdrBuf[10] << 16) | (castHdrBuf[11] << 24));
-
-            if (w == CAST_W && h == CAST_H && len == CAST_BUF_SIZE) {
-              castPayloadExpected = len;
-              castPayloadRead = 0;
-              castRxState = CAST_RX_PAYLOAD;
-            } else {
-              castHdrRead = 0; // Invalid dimensions, reset
-            }
-          } else {
-            // Slide 1 byte forward to resynchronize
-            memmove(castHdrBuf, castHdrBuf + 1, 11);
-            castHdrRead = 11;
-          }
-        }
-      } else {
-        break;
-      }
-    } else if (castRxState == CAST_RX_PAYLOAD) {
-      if (!castCanvasBuf) {
-        castRxState = CAST_RX_HEADER;
-        castHdrRead = 0;
-        break;
-      }
-      int toRead = min((int)availableBytes, (int)(castPayloadExpected - castPayloadRead));
-      if (toRead > 0) {
-        int n = videoClient.read(((uint8_t *)castCanvasBuf) + castPayloadRead, toRead);
-        if (n > 0) {
-          castPayloadRead += n;
-          availableBytes -= n;
-          if (castPayloadRead >= castPayloadExpected) {
-            // Frame complete!
-            castFramesReceived++;
-            castFpsCount++;
-            if (castCanvas) {
-              lv_obj_invalidate(castCanvas);
-            }
-            castRxState = CAST_RX_HEADER;
-            castHdrRead = 0;
-            castPayloadRead = 0;
-            break; // Yield to LVGL renderer
-          }
-        } else {
-          break;
-        }
-      } else {
-        break;
-      }
-    }
-  }
-
-  // FPS calculation and status update every 1 second
-  if (castModal && castFpsLbl && (now - castLastFpsTime >= 1000)) {
-    float fps = (float)castFpsCount * 1000.0f / (float)(now - castLastFpsTime);
-    castFpsCount = 0;
-    castLastFpsTime = now;
-    char statBuf[100];
-    snprintf(statBuf, sizeof(statBuf), "Stream: %s:8888 | FPS: %.1f | Frames: %u",
-             videoClient.remoteIP().toString().c_str(), fps, castFramesReceived);
-    setLabelIfChanged(castFpsLbl, statBuf);
-  }
-}
-
-// -----------------------------------------------------------------------------
 // Page 6: SYSTEM (Telemetry Chart, Memory, Units, Touch Pad, Boot Replay)
 // -----------------------------------------------------------------------------
 static void buildPageSystem() {
@@ -3558,23 +3336,6 @@ static void processBleCommand(const char *command) {
     stopBuzzer();
   } else if (cmd.equalsIgnoreCase("CMD:BLE:RESET")) {
     restartBleAdvertising();
-  } else if (cmd.equalsIgnoreCase("CMD:CAST:START")) {
-    openVideoCastModal();
-    if (WiFi.status() == WL_CONNECTED) {
-      char ipPkt[48];
-      snprintf(ipPkt, sizeof(ipPkt), "NET:IP|%s", WiFi.localIP().toString().c_str());
-      sendBlePacket(ipPkt);
-    }
-  } else if (cmd.equalsIgnoreCase("CMD:CAST:STOP")) {
-    closeVideoCastModal();
-  } else if (cmd.equalsIgnoreCase("CMD:NET:IP_REQ")) {
-    if (WiFi.status() == WL_CONNECTED) {
-      char ipPkt[48];
-      snprintf(ipPkt, sizeof(ipPkt), "NET:IP|%s", WiFi.localIP().toString().c_str());
-      sendBlePacket(ipPkt);
-    } else {
-      sendBlePacket("NET:IP|DISCONNECTED");
-    }
   }
 }
 
@@ -4056,14 +3817,6 @@ void setup() {
   WiFi.setAutoReconnect(true);
   WiFi.begin(SAVED_SSID, SAVED_PASSWORD);
 
-  // Initialize Video Cast Canvas buffer in PSRAM and start TCP server on port 8888
-  castCanvasBuf = (lv_color_t *)heap_caps_malloc(CAST_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!castCanvasBuf) castCanvasBuf = (lv_color_t *)malloc(CAST_BUF_SIZE);
-  if (castCanvasBuf) memset(castCanvasBuf, 0, CAST_BUF_SIZE);
-  videoServer.begin();
-  videoServer.setNoDelay(true);
-  Serial.println("[CAST] Lunet Video Server listening on port 8888");
-
   startBle();
 
   initOverspeedOverlay();
@@ -4107,7 +3860,6 @@ void loop() {
   }
 
   updateWifiScanResults();
-  updateVideoCast(now);
 
   if (now - lastPhysicsMs >= 33) {
     lastPhysicsMs = now;
