@@ -15,7 +15,6 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -120,8 +119,7 @@ class CarKeyManager(
     private var pendingSingleClickJob: Job? = null
     private var buzzerJob: Job? = null
 
-    // Phone simulation buzzer audio & haptics
-    private var toneGenerator: ToneGenerator? = null
+    // Phone haptics (brief tap for touch feedback only)
     private val vibrator: Vibrator? get() {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -378,44 +376,64 @@ class CarKeyManager(
                 return
             }
 
-            Log.i(tag, "Car Key services discovered successfully")
+            Log.i(tag, "Car Key services discovered successfully (${gatt.services.size} services)")
 
-            // 1. Setup 0xFFE0 / 0xFFE1 Button Notifications
-            val vendorService = gatt.getService(CarKeyBleConstants.SERVICE_VENDOR)
-            if (vendorService != null) {
-                val buttonChar = vendorService.getCharacteristic(CarKeyBleConstants.CHAR_BUTTON_NOTIFY)
-                if (buttonChar != null) {
-                    gatt.setCharacteristicNotification(buttonChar, true)
-                    val descriptor = buttonChar.getDescriptor(CarKeyBleConstants.CCCD_UUID)
-                    if (descriptor != null) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            @Suppress("DEPRECATION")
-                            gatt.writeDescriptor(descriptor)
-                        }
-                        Log.i(tag, "Enabled CCCD notifications on Car Key button 0xFFE1")
+            var buttonChar: BluetoothGattCharacteristic? = null
+            var batteryChar: BluetoothGattCharacteristic? = null
+
+            // Inspect all services and characteristics for maximum compatibility with any iTAG variant
+            for (service in gatt.services) {
+                val sUuid = service.uuid.toString().lowercase()
+                Log.d(tag, "Service: $sUuid")
+                for (char in service.characteristics) {
+                    val cUuid = char.uuid.toString().lowercase()
+                    Log.d(tag, "  Char: $cUuid, properties=0x${Integer.toHexString(char.properties)}")
+
+                    // Immediate Alert Characteristic 0x2A06 (Service 0x1802)
+                    if (cUuid.contains("2a06") || sUuid.contains("1802")) {
+                        alertLevelChar = char
+                        Log.i(tag, "-> Bound Immediate Alert Char (0x2A06): $cUuid")
+                    }
+                    // Vendor Command Write 0xFFE2 (Service 0xFFE0)
+                    if (cUuid.contains("ffe2")) {
+                        cmdWriteChar = char
+                        Log.i(tag, "-> Bound Vendor Command Write Char (0xFFE2): $cUuid")
+                    }
+                    // Button Notify 0xFFE1 (Service 0xFFE0)
+                    if (cUuid.contains("ffe1")) {
+                        buttonChar = char
+                        Log.i(tag, "-> Bound Button Notify Char (0xFFE1): $cUuid")
+                    }
+                    // Battery Level 0x2A19 (Service 0x180F)
+                    if (cUuid.contains("2a19") || sUuid.contains("180f")) {
+                        batteryChar = char
+                        Log.i(tag, "-> Bound Battery Level Char (0x2A19): $cUuid")
                     }
                 }
-                cmdWriteChar = vendorService.getCharacteristic(CarKeyBleConstants.CHAR_COMMAND_WRITE)
             }
 
-            // 2. Setup Immediate Alert 0x1802 / 0x2A06 (Buzzer)
-            val alertService = gatt.getService(CarKeyBleConstants.SERVICE_IMMEDIATE_ALERT)
-            if (alertService != null) {
-                alertLevelChar = alertService.getCharacteristic(CarKeyBleConstants.CHAR_ALERT_LEVEL)
-                Log.i(tag, "Found Car Key Immediate Alert characteristic 0x2A06")
+            // 1. Enable CCCD notifications on 0xFFE1 Button Notify
+            buttonChar?.let { bChar ->
+                gatt.setCharacteristicNotification(bChar, true)
+                val descriptor = bChar.getDescriptor(CarKeyBleConstants.CCCD_UUID)
+                if (descriptor != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        @Suppress("DEPRECATION")
+                        gatt.writeDescriptor(descriptor)
+                    }
+                    Log.i(tag, "Enabled CCCD notifications on Car Key button 0xFFE1")
+                }
             }
 
-            // 3. Read Battery Level 0x180F / 0x2A19
-            scope.launch {
-                delay(300)
-                val batteryService = gatt.getService(CarKeyBleConstants.SERVICE_BATTERY)
-                val batteryChar = batteryService?.getCharacteristic(CarKeyBleConstants.CHAR_BATTERY_LEVEL)
-                if (batteryChar != null) {
-                    gatt.readCharacteristic(batteryChar)
+            // 2. Read initial Battery Level
+            batteryChar?.let { bChar ->
+                scope.launch {
+                    delay(300)
+                    gatt.readCharacteristic(bChar)
                 }
             }
         }
@@ -487,8 +505,10 @@ class CarKeyManager(
                 pendingSingleClickJob = null
                 Log.i(tag, "Car Key DOUBLE CLICK detected (interval: $interval ms)")
                 scope.launch(Dispatchers.Main) {
+                    // Double click on key fob sounds the CAR alarm, NOT the key
                     onKeyEvent(CarKeyEvent.DOUBLE_CLICK, _isCarLocked.value)
-                    triggerBuzzer()
+                    // Silence any autonomous beeping on the key fob hardware repeatedly
+                    silenceFobRepeatedly()
                 }
                 return
             }
@@ -561,38 +581,24 @@ class CarKeyManager(
             return
         }
 
-        Log.i(tag, "Triggering Car Key Tracker Buzzer (Ring Key)")
+        Log.i(tag, "Triggering Car Key Tracker Buzzer (Ring Key fob, phone silent)")
         _isBuzzerActive.value = true
         _lastActionText.value = "Ringing Key..."
 
-        // 1. Hardware Write to iTAG: Write 0x02 to Immediate Alert 0x2A06
+        // 1. Hardware Write to iTAG: Write 0x02 to Immediate Alert 0x2A06 & 0xFFE2
         writeBuzzerPayload(0x02.toByte())
 
-        // 2. Phone Audio Tone Feedback
+        // 2. Touch feedback only (short 50ms tap, phone itself stays silent)
         try {
-            toneGenerator?.release()
-            toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 85).apply {
-                startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 4000)
-            }
-        } catch (e: Exception) {
-            Log.w(tag, "ToneGenerator error: ${e.message}")
-        }
-
-        // 3. Phone Pulsing Vibration Waveform
-        try {
-            val timings = longArrayOf(0, 180, 80, 180, 80, 300, 80, 180)
-            val amplitudes = intArrayOf(0, 255, 0, 255, 0, 255, 0, 255)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator?.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+                vibrator?.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator?.vibrate(timings, -1)
+                vibrator?.vibrate(50)
             }
-        } catch (e: Exception) {
-            Log.w(tag, "Vibration failed: ${e.message}")
-        }
+        } catch (_: Exception) {}
 
-        // 4. Auto-stop buzzer after 6 seconds if not manually silenced
+        // 3. Auto-stop buzzer after 6 seconds if not manually silenced
         buzzerJob?.cancel()
         buzzerJob = scope.launch(Dispatchers.Main) {
             delay(6000)
@@ -611,48 +617,66 @@ class CarKeyManager(
 
         // Stop hardware buzzer: write 0x00 to 0x2A06 and 0x00 to 0xFFE2
         writeBuzzerPayload(0x00.toByte())
+    }
 
-        try {
-            toneGenerator?.stopTone()
-            toneGenerator?.release()
-            toneGenerator = null
-        } catch (_: Exception) {}
-
-        try {
-            vibrator?.cancel()
-        } catch (_: Exception) {}
+    private fun silenceFobRepeatedly() {
+        scope.launch {
+            for (i in 0 until 4) {
+                writeBuzzerPayload(0x00.toByte())
+                delay(150)
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun writeBuzzerPayload(level: Byte) {
-        val gatt = activeGatt ?: return
-        val char = alertLevelChar ?: return
+        val gatt = activeGatt ?: run {
+            Log.w(tag, "writeBuzzerPayload: activeGatt is null")
+            return
+        }
+
+        val payload = byteArrayOf(level)
+
+        // 1. Write to Immediate Alert characteristic 0x2A06 (Service 0x1802)
+        alertLevelChar?.let { char ->
+            writeCharDirect(gatt, char, payload)
+        }
+
+        // 2. Also write to Vendor Command Write characteristic 0xFFE2 (Service 0xFFE0)
+        cmdWriteChar?.let { char ->
+            scope.launch {
+                delay(40)
+                writeCharDirect(gatt, char, payload)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeCharDirect(gatt: BluetoothGatt, char: BluetoothGattCharacteristic, data: ByteArray) {
         try {
-            val payload = byteArrayOf(level)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(char, payload, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+            val props = char.properties
+            val writeType = if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            } else if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             } else {
-                @Suppress("DEPRECATION")
-                char.value = payload
-                @Suppress("DEPRECATION")
-                char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(char)
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             }
 
-            // Also write to secondary custom buzzer char 0xFFE2 if available
-            cmdWriteChar?.let { cChar ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeCharacteristic(cChar, payload, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
-                } else {
-                    @Suppress("DEPRECATION")
-                    cChar.value = payload
-                    @Suppress("DEPRECATION")
-                    gatt.writeCharacteristic(cChar)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val res = gatt.writeCharacteristic(char, data, writeType)
+                Log.d(tag, "writeCharDirect to ${char.uuid}: code=$res, type=$writeType, val=0x${Integer.toHexString(data[0].toInt())}")
+            } else {
+                @Suppress("DEPRECATION")
+                char.value = data
+                @Suppress("DEPRECATION")
+                char.writeType = writeType
+                @Suppress("DEPRECATION")
+                val res = gatt.writeCharacteristic(char)
+                Log.d(tag, "writeCharDirect to ${char.uuid}: success=$res, type=$writeType, val=0x${Integer.toHexString(data[0].toInt())}")
             }
         } catch (e: Exception) {
-            Log.w(tag, "Failed to write buzzer payload to Car Key: ${e.message}")
+            Log.w(tag, "writeCharDirect failed on ${char.uuid}: ${e.message}")
         }
     }
 }
